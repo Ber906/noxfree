@@ -1345,6 +1345,14 @@ body.guest #mainApp{display:none}
         <label class="auth-label" for="authPass">Password</label>
         <input class="inp" id="authPass" type="password" placeholder="Min. 6 characters" required autocomplete="current-password" style="width:100%"/>
       </div>
+      <div class="auth-field" id="otpRow" style="display:none">
+        <label class="auth-label" for="authOtp">Verification Code <span style="color:var(--soft);font-weight:400;font-size:.75rem">— check your email</span></label>
+        <input class="inp" id="authOtp" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" autocomplete="one-time-code" style="width:100%;letter-spacing:.4em;font-size:1.3rem;text-align:center;font-weight:700"/>
+        <div id="otpTimer" style="font-size:.73rem;color:var(--soft);margin-top:.35rem;text-align:center"></div>
+      </div>
+      <div id="resendRow" style="display:none;text-align:center;margin-bottom:.5rem;font-size:.8rem;color:var(--soft)">
+        Hindi natanggap? <button id="resendBtn" type="button" style="color:var(--brand);font-weight:600;background:none;border:none;cursor:pointer;padding:0">Resend code</button>
+      </div>
       <div class="auth-err" id="authError"></div>
       <button class="btn btn-brand" id="authSubmit" type="submit" style="width:100%;-webkit-justify-content:center;justify-content:center">Sign In</button>
     </form>
@@ -2081,6 +2089,49 @@ var auth = {
 };
 
 var authMode = "login";
+var signupStep = 1; // 1=send OTP, 2=enter OTP
+var otpTimerInterval = null;
+
+function resetSignupStep() {
+  signupStep = 1;
+  document.getElementById("otpRow").style.display = "none";
+  document.getElementById("resendRow").style.display = "none";
+  document.getElementById("authOtp").value = "";
+  document.getElementById("otpTimer").textContent = "";
+  if (otpTimerInterval) { clearInterval(otpTimerInterval); otpTimerInterval = null; }
+}
+
+function startOtpCountdown() {
+  var end = Date.now() + 10 * 60 * 1000;
+  var timerEl = document.getElementById("otpTimer");
+  if (otpTimerInterval) clearInterval(otpTimerInterval);
+  otpTimerInterval = setInterval(function() {
+    var left = Math.max(0, end - Date.now());
+    var m = Math.floor(left / 60000);
+    var s = Math.floor((left % 60000) / 1000);
+    timerEl.textContent = "Code expires in " + m + ":" + (s < 10 ? "0" : "") + s;
+    if (left === 0) {
+      clearInterval(otpTimerInterval); otpTimerInterval = null;
+      timerEl.textContent = "Code expired \u2014 request a new one.";
+    }
+  }, 1000);
+}
+
+function doSendOtp(email, onDone) {
+  fetch("/api/auth/send-otp", {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({ email: email }),
+  }).then(function(r) { return r.json().then(function(j) { return {ok: r.ok, j: j}; }); })
+  .then(function(res) {
+    if (!res.ok || !res.j.success) throw new Error(res.j.error || "Failed to send code.");
+    signupStep = 2;
+    document.getElementById("otpRow").style.display = "";
+    document.getElementById("resendRow").style.display = "";
+    document.getElementById("authOtp").focus();
+    startOtpCountdown();
+    if (onDone) onDone(null);
+  }).catch(function(err) { if (onDone) onDone(err); });
+}
 
 function setAuthMode(m) {
   authMode = m;
@@ -2088,8 +2139,9 @@ function setAuthMode(m) {
   document.getElementById("tabLogin").classList.toggle("on", isLogin);
   document.getElementById("tabSignup").classList.toggle("on", !isLogin);
   document.getElementById("nameRow").style.display = isLogin ? "none" : "block";
-  document.getElementById("authSubmit").textContent = isLogin ? "Sign In" : "Create Account";
+  document.getElementById("authSubmit").textContent = isLogin ? "Sign In" : "Send Verification Code";
   document.getElementById("authError").style.display = "none";
+  resetSignupStep();
   var sw = document.getElementById("authSwitch");
   if (isLogin) {
     sw.innerHTML = 'New to NoXFree? <button id="goSignup">Create an account</button>';
@@ -2103,34 +2155,80 @@ document.getElementById("tabLogin").onclick  = function() { setAuthMode("login")
 document.getElementById("tabSignup").onclick = function() { setAuthMode("signup"); };
 setAuthMode("login");
 
+document.getElementById("resendBtn").addEventListener("click", function() {
+  var email = document.getElementById("authEmail").value.trim().toLowerCase();
+  var errEl = document.getElementById("authError");
+  errEl.style.display = "none";
+  this.disabled = true;
+  var self = this;
+  doSendOtp(email, function(err) {
+    self.disabled = false;
+    if (err) { errEl.textContent = err.message; errEl.style.display = "block"; }
+  });
+});
+
 document.getElementById("authForm").addEventListener("submit", function(e) {
   e.preventDefault();
-  var errEl  = document.getElementById("authError");
-  var btnEl  = document.getElementById("authSubmit");
+  var errEl = document.getElementById("authError");
+  var btnEl = document.getElementById("authSubmit");
   errEl.style.display = "none";
   btnEl.disabled = true;
   btnEl.textContent = "Please wait\u2026";
-  var body = {
-    email:    document.getElementById("authEmail").value.trim().toLowerCase(),
-    password: document.getElementById("authPass").value,
-    name:     document.getElementById("authName").value.trim(),
-  };
-  fetch("/api/auth/" + (authMode === "login" ? "login" : "signup"), {
-    method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(body),
-  }).then(function(r) {
-    return r.json().then(function(j) { return {ok: r.ok, j: j}; });
-  }).then(function(res) {
+
+  // ── Login ────────────────────────────────────────────
+  if (authMode === "login") {
+    fetch("/api/auth/login", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({
+        email:    document.getElementById("authEmail").value.trim().toLowerCase(),
+        password: document.getElementById("authPass").value,
+      }),
+    }).then(function(r) { return r.json().then(function(j) { return {ok: r.ok, j: j}; }); })
+    .then(function(res) {
+      if (!res.ok || !res.j.success) throw new Error(res.j.error || "Something went wrong.");
+      auth.set(res.j.token, res.j.user);
+      enterApp();
+    }).catch(function(err) { errEl.textContent = err.message; errEl.style.display = "block"; })
+    .then(function() { btnEl.disabled = false; btnEl.textContent = "Sign In"; });
+    return;
+  }
+
+  // ── Signup step 1: validate locally then send OTP ───
+  if (signupStep === 1) {
+    var email = document.getElementById("authEmail").value.trim().toLowerCase();
+    var pass  = document.getElementById("authPass").value;
+    if (!email) { errEl.textContent = "Email is required."; errEl.style.display = "block"; btnEl.disabled = false; btnEl.textContent = "Send Verification Code"; return; }
+    if (pass.length < 6) { errEl.textContent = "Password must be at least 6 characters."; errEl.style.display = "block"; btnEl.disabled = false; btnEl.textContent = "Send Verification Code"; return; }
+    doSendOtp(email, function(err) {
+      btnEl.disabled = false;
+      if (err) { errEl.textContent = err.message; errEl.style.display = "block"; btnEl.textContent = "Send Verification Code"; }
+      else { btnEl.textContent = "Create Account"; }
+    });
+    return;
+  }
+
+  // ── Signup step 2: verify OTP and create account ────
+  var otp = document.getElementById("authOtp").value.trim();
+  if (!otp || otp.length !== 6) {
+    errEl.textContent = "Please enter the 6-digit code from your email.";
+    errEl.style.display = "block"; btnEl.disabled = false; btnEl.textContent = "Create Account"; return;
+  }
+  fetch("/api/auth/signup", {
+    method: "POST", headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({
+      email:    document.getElementById("authEmail").value.trim().toLowerCase(),
+      password: document.getElementById("authPass").value,
+      name:     document.getElementById("authName").value.trim(),
+      otp:      otp,
+    }),
+  }).then(function(r) { return r.json().then(function(j) { return {ok: r.ok, j: j}; }); })
+  .then(function(res) {
     if (!res.ok || !res.j.success) throw new Error(res.j.error || "Something went wrong. Try again.");
     auth.set(res.j.token, res.j.user);
-    if (authMode === "signup") localStorage.setItem("nx_new_signup", "1");
+    localStorage.setItem("nx_new_signup", "1");
     enterApp();
-  }).catch(function(err) {
-    errEl.textContent   = err.message;
-    errEl.style.display = "block";
-  }).then(function() {
-    btnEl.disabled    = false;
-    btnEl.textContent = authMode === "login" ? "Sign In" : "Create Account";
-  });
+  }).catch(function(err) { errEl.textContent = err.message; errEl.style.display = "block"; })
+  .then(function() { btnEl.disabled = false; btnEl.textContent = "Create Account"; });
 });
 
 function checkAuthAndStart() {
