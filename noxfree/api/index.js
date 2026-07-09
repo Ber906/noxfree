@@ -42,6 +42,7 @@ const { Pool } = require("pg");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
+const nodemailer = require("nodemailer");
 
 // ── Hardcoded fallback credentials ───────────────────────────────────────────
 if (!process.env.DATABASE_URL) {
@@ -169,6 +170,15 @@ async function ensureSchema() {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
     CREATE INDEX IF NOT EXISTS comm_chat_created_idx ON community_chat (created_at DESC);
+    CREATE TABLE IF NOT EXISTS email_otps (
+      id         BIGSERIAL PRIMARY KEY,
+      email      TEXT NOT NULL,
+      otp        TEXT NOT NULL,
+      expires_at TIMESTAMPTZ NOT NULL,
+      used       BOOLEAN DEFAULT FALSE,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS email_otps_email_idx ON email_otps (email, expires_at);
   `);
   schemaReady = true;
 }
@@ -201,6 +211,63 @@ async function currentUser(req) {
   return r.rows[0] || null;
 }
 function isEmail(s) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(s || "")); }
+
+// ─── Email / OTP ──────────────────────────────────────────────────────────────
+function smtpConfigured() {
+  return !!(process.env.SMTP_USER && process.env.SMTP_PASS);
+}
+function createTransporter() {
+  return nodemailer.createTransport({
+    host: process.env.SMTP_HOST || "smtp.gmail.com",
+    port: parseInt(process.env.SMTP_PORT || "587", 10),
+    secure: false,
+    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+  });
+}
+async function sendOtpEmail(toEmail, otp) {
+  if (!smtpConfigured()) {
+    // Dev fallback: print to console
+    console.log(`[OTP] ${toEmail} → ${otp}`);
+    return;
+  }
+  const from = process.env.SMTP_FROM || process.env.SMTP_USER;
+  await createTransporter().sendMail({
+    from: `"NoXFree" <${from}>`,
+    to: toEmail,
+    subject: "Your NoXFree verification code",
+    html: `<!doctype html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#060714;font-family:sans-serif">
+<div style="max-width:480px;margin:32px auto;border-radius:16px;overflow:hidden;border:1px solid #1e2647">
+  <div style="background:linear-gradient(135deg,#5865f2,#a78bfa);padding:28px;text-align:center">
+    <div style="font-size:2rem;color:#fff">&#9654;</div>
+    <div style="font-size:1.4rem;font-weight:800;color:#fff;letter-spacing:.02em">NoXFree</div>
+    <div style="font-size:.8rem;color:rgba(255,255,255,.7);margin-top:4px">No fee. All play.</div>
+  </div>
+  <div style="background:#0d1124;padding:32px;text-align:center">
+    <h2 style="color:#fff;margin:0 0 8px;font-size:1.2rem">Email Verification</h2>
+    <p style="color:rgba(255,255,255,.55);margin:0 0 28px;font-size:.9rem">Enter this code to complete your signup</p>
+    <div style="background:#141c35;border:2px solid #5865f2;border-radius:14px;padding:22px;font-size:2.8rem;font-weight:800;letter-spacing:.55em;color:#818cf8;font-family:monospace">${otp}</div>
+    <p style="color:rgba(255,255,255,.35);font-size:.75rem;margin-top:18px">Expires in <strong style="color:rgba(255,255,255,.55)">10 minutes</strong>. Huwag ibahagi ang code na ito.</p>
+  </div>
+</div></body></html>`,
+  });
+}
+async function handleSendOtp({ email }) {
+  if (!isEmail(email)) return { status: 400, json: { success: false, error: "Invalid email address." } };
+  await ensureSchema();
+  const existing = await db().query("SELECT id FROM users WHERE email = $1", [email.toLowerCase()]);
+  if (existing.rows.length) return { status: 409, json: { success: false, error: "An account with this email already exists." } };
+  // Rate limit: max 3 requests per 10 min
+  const recent = await db().query(
+    "SELECT COUNT(*) AS cnt FROM email_otps WHERE email = $1 AND created_at > NOW() - INTERVAL '10 minutes'",
+    [email.toLowerCase()]
+  );
+  if (parseInt(recent.rows[0].cnt, 10) >= 3) return { status: 429, json: { success: false, error: "Too many requests. Wait 10 minutes and try again." } };
+  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+  await db().query("INSERT INTO email_otps (email, otp, expires_at) VALUES ($1, $2, $3)", [email.toLowerCase(), otp, expiresAt]);
+  await sendOtpEmail(email, otp);
+  return { status: 200, json: { success: true, message: "Verification code sent to your email." } };
+}
 
 // ─── TMDB ────────────────────────────────────────────────────────────────────
 const IMG_BASE = "https://image.tmdb.org/t/p/w500";
@@ -432,10 +499,19 @@ async function resolveTitle(title, type) {
 }
 
 // ─── Auth handlers ────────────────────────────────────────────────────────────
-async function signup({ email, password, name }) {
+async function signup({ email, password, name, otp }) {
   if (!isEmail(email)) return { status: 400, json: { success: false, error: "Invalid email address." } };
   if (!password || String(password).length < 6) return { status: 400, json: { success: false, error: "Password must be at least 6 characters." } };
+  if (!otp) return { status: 400, json: { success: false, error: "Verification code is required." } };
   await ensureSchema();
+  // Verify OTP
+  const otpRow = await db().query(
+    "SELECT id FROM email_otps WHERE email = $1 AND otp = $2 AND expires_at > NOW() AND used = FALSE ORDER BY created_at DESC LIMIT 1",
+    [email.toLowerCase(), String(otp).trim()]
+  );
+  if (!otpRow.rows.length) return { status: 400, json: { success: false, error: "Invalid or expired verification code. Request a new one." } };
+  await db().query("UPDATE email_otps SET used = TRUE WHERE id = $1", [otpRow.rows[0].id]);
+  // Create user
   const existing = await db().query("SELECT id FROM users WHERE email = $1", [email.toLowerCase()]);
   if (existing.rows.length) return { status: 409, json: { success: false, error: "An account with this email already exists." } };
   const hash = await bcrypt.hash(String(password), 10);
@@ -629,6 +705,12 @@ module.exports = async function handler(req, res) {
   const q = getQuery(req);
 
   try {
+    if (sub === "auth/send-otp") {
+      if (req.method !== "POST") return send(res, 405, { success: false, error: "POST only" });
+      const body = await readBody(req);
+      const r = await handleSendOtp(body);
+      return send(res, r.status, r.json);
+    }
     if (sub === "auth/signup") {
       if (req.method !== "POST") return send(res, 405, { success: false, error: "POST only" });
       const body = await readBody(req);
