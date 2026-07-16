@@ -111,8 +111,8 @@ function db() {
   if (!url) throw new Error("DATABASE_URL is not set.");
   const isCloudDb = /neon\.tech|supabase\.co|vercel-storage|amazonaws\.com|render\.com/.test(url);
   pool = new Pool({
-    connectionString: url.replace(/[?&]sslmode=[^&]*/g, ""),
-    ssl: isCloudDb ? { rejectUnauthorized: false } : false,
+    connectionString: url,
+    ssl: isCloudDb ? { rejectUnauthorized: false } : undefined,
     max: 3,
   });
   return pool;
@@ -234,20 +234,22 @@ async function sendOtpEmail(toEmail, otp) {
   try {
     const info = await createTransporter().sendMail({
       from: `"NoXFree" <${from}>`,
+      replyTo: from,
       to: toEmail,
-      subject: "Your NoXFree verification code",
-      html: `<!doctype html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#060714;font-family:sans-serif">
-<div style="max-width:480px;margin:32px auto;border-radius:16px;overflow:hidden;border:1px solid #1e2647">
-  <div style="background:linear-gradient(135deg,#5865f2,#a78bfa);padding:28px;text-align:center">
-    <div style="font-size:2rem;color:#fff">&#9654;</div>
-    <div style="font-size:1.4rem;font-weight:800;color:#fff;letter-spacing:.02em">NoXFree</div>
-    <div style="font-size:.8rem;color:rgba(255,255,255,.7);margin-top:4px">No fee. All play.</div>
+      subject: `${otp} is your NoXFree code`,
+      text: `Your NoXFree verification code is: ${otp}\n\nThis code expires in 10 minutes. Do not share it with anyone.\n\nIf you did not request this, ignore this email.`,
+      html: `<!doctype html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#f4f4f4;font-family:Arial,sans-serif">
+<div style="max-width:480px;margin:32px auto;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e0e0e0">
+  <div style="background:#5865f2;padding:24px;text-align:center">
+    <div style="font-size:1.5rem;font-weight:800;color:#fff;letter-spacing:.02em">&#9654; NoXFree</div>
   </div>
-  <div style="background:#0d1124;padding:32px;text-align:center">
-    <h2 style="color:#fff;margin:0 0 8px;font-size:1.2rem">Email Verification</h2>
-    <p style="color:rgba(255,255,255,.55);margin:0 0 28px;font-size:.9rem">Enter this code to complete your signup</p>
-    <div style="background:#141c35;border:2px solid #5865f2;border-radius:14px;padding:22px;font-size:2.8rem;font-weight:800;letter-spacing:.55em;color:#818cf8;font-family:monospace">${otp}</div>
-    <p style="color:rgba(255,255,255,.35);font-size:.75rem;margin-top:18px">Expires in <strong style="color:rgba(255,255,255,.55)">10 minutes</strong>. Huwag ibahagi ang code na ito.</p>
+  <div style="padding:32px;text-align:center">
+    <h2 style="color:#111;margin:0 0 8px;font-size:1.1rem;font-weight:700">Email Verification Code</h2>
+    <p style="color:#555;margin:0 0 24px;font-size:.9rem">Enter this code to complete your NoXFree signup.</p>
+    <div style="background:#f0f2ff;border:2px solid #5865f2;border-radius:10px;padding:20px;font-size:2.6rem;font-weight:800;letter-spacing:.5em;color:#5865f2;font-family:monospace">${otp}</div>
+    <p style="color:#999;font-size:.78rem;margin-top:16px">Expires in <strong>10 minutes</strong>. Huwag ibahagi ang code na ito.</p>
+    <hr style="border:none;border-top:1px solid #eee;margin:24px 0"/>
+    <p style="color:#bbb;font-size:.72rem;margin:0">If you did not create an account on NoXFree, you can safely ignore this email.</p>
   </div>
 </div></body></html>`,
     });
