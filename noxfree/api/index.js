@@ -226,16 +226,17 @@ function createTransporter() {
 }
 async function sendOtpEmail(toEmail, otp) {
   if (!smtpConfigured()) {
-    // Dev fallback: print to console
-    console.log(`[OTP] ${toEmail} → ${otp}`);
+    console.log(`[OTP-FALLBACK] No SMTP configured. ${toEmail} → ${otp}`);
     return;
   }
+  console.log(`[OTP] Sending to ${toEmail} via ${process.env.SMTP_USER}…`);
   const from = process.env.SMTP_FROM || process.env.SMTP_USER;
-  await createTransporter().sendMail({
-    from: `"NoXFree" <${from}>`,
-    to: toEmail,
-    subject: "Your NoXFree verification code",
-    html: `<!doctype html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#060714;font-family:sans-serif">
+  try {
+    const info = await createTransporter().sendMail({
+      from: `"NoXFree" <${from}>`,
+      to: toEmail,
+      subject: "Your NoXFree verification code",
+      html: `<!doctype html><html><head><meta charset="utf-8"/></head><body style="margin:0;padding:0;background:#060714;font-family:sans-serif">
 <div style="max-width:480px;margin:32px auto;border-radius:16px;overflow:hidden;border:1px solid #1e2647">
   <div style="background:linear-gradient(135deg,#5865f2,#a78bfa);padding:28px;text-align:center">
     <div style="font-size:2rem;color:#fff">&#9654;</div>
@@ -249,7 +250,14 @@ async function sendOtpEmail(toEmail, otp) {
     <p style="color:rgba(255,255,255,.35);font-size:.75rem;margin-top:18px">Expires in <strong style="color:rgba(255,255,255,.55)">10 minutes</strong>. Huwag ibahagi ang code na ito.</p>
   </div>
 </div></body></html>`,
-  });
+    });
+    console.log(`[OTP] Sent OK to ${toEmail} — messageId: ${info.messageId}`);
+  } catch (err) {
+    console.error(`[OTP-ERROR] Failed to send to ${toEmail}: ${err.message}`);
+    // Still log the code as fallback so admin can manually relay it
+    console.log(`[OTP-FALLBACK] ${toEmail} → ${otp}`);
+    throw err;
+  }
 }
 async function handleSendOtp({ email }) {
   if (!isEmail(email)) return { status: 400, json: { success: false, error: "Invalid email address." } };
