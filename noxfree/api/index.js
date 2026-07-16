@@ -109,10 +109,10 @@ function db() {
   if (pool) return pool;
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set.");
+  const isCloudDb = /neon\.tech|supabase\.co|vercel-storage|amazonaws\.com|render\.com/.test(url);
   pool = new Pool({
-    connectionString: url,
-    ssl: url.includes("sslmode=require") || /neon\.tech|supabase\.co|vercel-storage/.test(url)
-      ? { rejectUnauthorized: false } : undefined,
+    connectionString: url.replace(/[?&]sslmode=[^&]*/g, ""),
+    ssl: isCloudDb ? { rejectUnauthorized: false } : false,
     max: 3,
   });
   return pool;
